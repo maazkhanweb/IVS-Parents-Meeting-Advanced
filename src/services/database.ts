@@ -1,5 +1,5 @@
 import { RealtimeChannel } from '@supabase/supabase-js';
-import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { supabase, isSupabaseConfigured, supabaseConfigError, supabaseHost } from '../lib/supabase';
 import {
   AppData,
   DepartmentRoom,
@@ -20,7 +20,32 @@ export interface MigrationReport {
   errors: string[];
 }
 
+type DbErrorLike = string | { message?: string; code?: string; details?: string | null; hint?: string | null };
+
+function formatDbError(action: string, error: DbErrorLike): string {
+  const message = typeof error === 'string' ? error : error.message || 'Unknown database error';
+  const isNetworkFailure = /failed to fetch|networkerror|load failed|enotfound/i.test(message);
+  if (isNetworkFailure) {
+    const hostInfo = supabaseHost ? `"${supabaseHost}"` : 'configured Supabase URL';
+    return `${action}: Cannot reach Supabase host ${hostInfo} (DNS/network failure, typo in VITE_SUPABASE_URL, or paused/deleted project). Check Vercel Environment Variables and Supabase project status.`;
+  }
+  if (typeof error !== 'string') {
+    const meta = [
+      error.code ? `code=${error.code}` : '',
+      error.details ? error.details : '',
+      error.hint ? `hint: ${error.hint}` : '',
+    ].filter(Boolean);
+    if (meta.length > 0) {
+      return `${action}: ${message} (${meta.join(' | ')})`;
+    }
+  }
+  return `${action}: ${message}`;
+}
+
 function assertClient() {
+  if (supabaseConfigError) {
+    throw new Error(supabaseConfigError);
+  }
   if (!supabase || !isSupabaseConfigured) {
     throw new Error('Supabase is not configured. Check VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.');
   }
@@ -37,6 +62,7 @@ function mapQueueRow(row: Record<string, unknown>): ParentQueueItem {
     issue: row.issue ? String(row.issue) : '',
     status: (row.status as QueueStatus) || 'waiting',
     createdAt: String(row.created_at || new Date().toISOString()),
+    deskQueuedAt: row.desk_queued_at ? String(row.desk_queued_at) : undefined,
     servedAt: row.served_at ? String(row.served_at) : undefined,
     completedAt: row.completed_at ? String(row.completed_at) : undefined,
     notes: row.notes ? String(row.notes) : '',
@@ -56,10 +82,10 @@ export async function fetchAppData(): Promise<AppData> {
     client.from('app_settings').select('*').eq('id', 1).maybeSingle(),
   ]);
 
-  if (roomsRes.error) throw new Error(`Failed to load waiting rooms: ${roomsRes.error.message}`);
-  if (deptsRes.error) throw new Error(`Failed to load departments: ${deptsRes.error.message}`);
-  if (queueRes.error) throw new Error(`Failed to load parent queue: ${queueRes.error.message}`);
-  if (settingsRes.error) throw new Error(`Failed to load settings: ${settingsRes.error.message}`);
+  if (roomsRes.error) throw new Error(formatDbError('Failed to load waiting rooms', roomsRes.error));
+  if (deptsRes.error) throw new Error(formatDbError('Failed to load departments', deptsRes.error));
+  if (queueRes.error) throw new Error(formatDbError('Failed to load parent queue', queueRes.error));
+  if (settingsRes.error) throw new Error(formatDbError('Failed to load settings', settingsRes.error));
 
   const queueByDept = new Map<string, ParentQueueItem[]>();
   for (const row of queueRes.data || []) {
@@ -115,7 +141,7 @@ export async function fetchPublicDisplayBoard(): Promise<{
   const client = assertClient();
   const { data, error } = await client.rpc('get_public_display_board');
   if (error) {
-    throw new Error(`Failed to load public display board: ${error.message}`);
+    throw new Error(formatDbError('Failed to load public display board', error));
   }
 
   const payload = (data || {}) as {
@@ -181,7 +207,7 @@ export async function trackTokenPublic(rawToken: string): Promise<TokenLookupRes
 
   const { data, error } = await client.rpc('track_token', { p_token: clean });
   if (error) {
-    throw new Error(`Failed to track token: ${error.message}`);
+    throw new Error(formatDbError('Failed to track token', error));
   }
 
   return (data || []).map((row: Record<string, unknown>) => ({
@@ -213,7 +239,7 @@ export async function createWaitingRoomDb(name: string): Promise<WaitingRoom> {
     .insert({ name: name.trim() })
     .select()
     .single();
-  if (error) throw new Error(`Could not create waiting room: ${error.message}`);
+  if (error) throw new Error(formatDbError('Could not create waiting room', error));
   return {
     id: String(data.id),
     name: String(data.name),
@@ -229,13 +255,13 @@ export async function renameWaitingRoomDb(roomId: string, newName: string): Prom
     .from('waiting_rooms')
     .update({ name: newName.trim() })
     .eq('id', roomId);
-  if (error) throw new Error(`Could not rename waiting room: ${error.message}`);
+  if (error) throw new Error(formatDbError('Could not rename waiting room', error));
 }
 
 export async function deleteWaitingRoomDb(roomId: string): Promise<void> {
   const client = assertClient();
   const { error } = await client.from('waiting_rooms').delete().eq('id', roomId);
-  if (error) throw new Error(`Could not delete waiting room: ${error.message}`);
+  if (error) throw new Error(formatDbError('Could not delete waiting room', error));
 }
 
 /**
@@ -258,7 +284,7 @@ export async function createDepartmentDb(
     })
     .select()
     .single();
-  if (error) throw new Error(`Could not create department: ${error.message}`);
+  if (error) throw new Error(formatDbError('Could not create department', error));
   return {
     id: String(data.id),
     waitingRoomId: String(data.waiting_room_id),
@@ -282,13 +308,13 @@ export async function updateDepartmentDb(
   if (updates.tokenPrefix !== undefined) payload.token_prefix = updates.tokenPrefix.trim().toUpperCase();
 
   const { error } = await client.from('departments').update(payload).eq('id', departmentId);
-  if (error) throw new Error(`Could not update department: ${error.message}`);
+  if (error) throw new Error(formatDbError('Could not update department', error));
 }
 
 export async function deleteDepartmentDb(departmentId: string): Promise<void> {
   const client = assertClient();
   const { error } = await client.from('departments').delete().eq('id', departmentId);
-  if (error) throw new Error(`Could not delete department: ${error.message}`);
+  if (error) throw new Error(formatDbError('Could not delete department', error));
 }
 
 /**
@@ -316,49 +342,73 @@ export async function addParentDb(
     if (error.code === '23505') {
       throw new Error(`Token "${normalizeTokenNumber(parentData.tokenNumber)}" is already active in another queue.`);
     }
-    throw new Error(`Could not add parent: ${error.message}`);
+    throw new Error(formatDbError('Could not add parent', error));
   }
   return mapQueueRow(data as Record<string, unknown>);
 }
 
+export interface StatusTransitionResponse {
+  promotedId: string | null;
+  promotedToken: string | null;
+  deskBusy?: boolean;
+  servingToken?: string;
+}
+
 export async function updateParentStatusDb(
-  departmentId: string,
+  _departmentId: string,
   parentId: string,
   status: QueueStatus
-): Promise<void> {
+): Promise<StatusTransitionResponse> {
   const client = assertClient();
-  const now = new Date().toISOString();
 
-  // If calling a new parent as now_serving, complete any previously serving parent in the same desk
-  if (status === 'now_serving') {
-    const { error: demoteErr } = await client
-      .from('parent_queue_items')
-      .update({ status: 'completed', completed_at: now })
-      .eq('department_id', departmentId)
-      .eq('status', 'now_serving')
-      .neq('id', parentId);
-    if (demoteErr) {
-      throw new Error(`Could not update current serving parent: ${demoteErr.message}`);
+  if (status === 'completed') {
+    // Manual completion only: completes parentId and atomically promotes next FIFO waiting parent
+    const { data, error } = await client.rpc('complete_parent_and_promote_next', {
+      p_parent_id: parentId,
+    });
+    if (error) {
+      throw new Error(formatDbError('Could not complete meeting', error));
     }
+    const payload = (data || {}) as { promoted_id?: string | null; promoted_token?: string | null };
+    return {
+      promotedId: payload.promoted_id ?? null,
+      promotedToken: payload.promoted_token ?? null,
+    };
   }
 
-  const payload: Record<string, unknown> = { status };
-  if (status === 'now_serving') {
-    payload.served_at = now;
-    payload.completed_at = null;
-  } else if (status === 'completed') {
-    payload.completed_at = now;
-  } else {
-    payload.completed_at = null;
+  if (status === 'waiting') {
+    // Reverts parent to waiting (never completed) and promotes next eligible FIFO parent if desk is free
+    const { data, error } = await client.rpc('revert_parent_to_waiting', {
+      p_parent_id: parentId,
+    });
+    if (error) {
+      throw new Error(formatDbError('Could not revert parent to waiting', error));
+    }
+    const payload = (data || {}) as { promoted_id?: string | null; promoted_token?: string | null };
+    return {
+      promotedId: payload.promoted_id ?? null,
+      promotedToken: payload.promoted_token ?? null,
+    };
   }
 
-  const { error } = await client.from('parent_queue_items').update(payload).eq('id', parentId);
+  // status === 'now_serving': NEVER auto-completes an existing serving parent on the same desk!
+  const { data, error } = await client.rpc('set_parent_now_serving', {
+    p_parent_id: parentId,
+  });
   if (error) {
-    if (error.code === '23505') {
-      throw new Error('Cannot re-open this token because another active parent already uses the same token number.');
-    }
-    throw new Error(`Could not update parent status: ${error.message}`);
+    throw new Error(formatDbError('Could not set parent to Now Serving', error));
   }
+  const payload = (data || {}) as {
+    status?: string;
+    desk_busy?: boolean;
+    serving_token?: string;
+  };
+  return {
+    promotedId: payload.status === 'now_serving' ? parentId : null,
+    promotedToken: payload.status === 'now_serving' ? payload.serving_token ?? null : null,
+    deskBusy: Boolean(payload.desk_busy),
+    servingToken: payload.serving_token,
+  };
 }
 
 export async function updateParentDetailsDb(
@@ -384,47 +434,53 @@ export async function updateParentDetailsDb(
     if (error.code === '23505') {
       throw new Error(`Token "${details.tokenNumber}" is already assigned to another active parent.`);
     }
-    throw new Error(`Could not update parent details: ${error.message}`);
+    throw new Error(formatDbError('Could not update parent details', error));
   }
+}
+
+export interface MoveParentResponse {
+  id: string;
+  departmentId: string;
+  status: QueueStatus;
+  wasQueued: boolean;
 }
 
 export async function moveParentDepartmentDb(
   parentId: string,
-  toDeptId: string,
-  status: QueueStatus = 'now_serving'
-): Promise<void> {
+  toDeptId: string
+): Promise<MoveParentResponse> {
   const client = assertClient();
-  const now = new Date().toISOString();
 
-  if (status === 'now_serving') {
-    const { error: demoteErr } = await client
-      .from('parent_queue_items')
-      .update({ status: 'completed', completed_at: now })
-      .eq('department_id', toDeptId)
-      .eq('status', 'now_serving')
-      .neq('id', parentId);
-    if (demoteErr) {
-      throw new Error(`Could not complete previous serving parent in destination desk: ${demoteErr.message}`);
-    }
+  // Atomic PostgreSQL RPC: locks desk row, NEVER completes existing now_serving parent,
+  // assigns 'now_serving' only if desk is free, otherwise queues as 'waiting' in FIFO order.
+  const { data, error } = await client.rpc('move_parent_to_desk', {
+    p_parent_id: parentId,
+    p_to_dept_id: toDeptId,
+  });
+
+  if (error) {
+    throw new Error(formatDbError('Could not move parent to department', error));
   }
 
-  const { error } = await client
-    .from('parent_queue_items')
-    .update({
-      department_id: toDeptId,
-      status,
-      served_at: status === 'now_serving' ? now : undefined,
-      completed_at: status === 'completed' ? now : null,
-    })
-    .eq('id', parentId);
+  const payload = (data || {}) as {
+    id?: string;
+    department_id?: string;
+    status?: QueueStatus;
+    was_queued?: boolean;
+  };
 
-  if (error) throw new Error(`Could not move parent to department: ${error.message}`);
+  return {
+    id: payload.id || parentId,
+    departmentId: payload.department_id || toDeptId,
+    status: payload.status || 'waiting',
+    wasQueued: Boolean(payload.was_queued),
+  };
 }
 
 export async function removeParentDb(parentId: string): Promise<void> {
   const client = assertClient();
   const { error } = await client.from('parent_queue_items').delete().eq('id', parentId);
-  if (error) throw new Error(`Could not remove parent: ${error.message}`);
+  if (error) throw new Error(formatDbError('Could not remove parent', error));
 }
 
 /**
@@ -440,7 +496,7 @@ export async function updateAppSettingsDb(updates: {
   if (updates.soundEnabled !== undefined) payload.sound_enabled = updates.soundEnabled;
 
   const { error } = await client.from('app_settings').upsert(payload, { onConflict: 'id' });
-  if (error) throw new Error(`Could not save settings: ${error.message}`);
+  if (error) throw new Error(formatDbError('Could not save settings', error));
 }
 
 /**

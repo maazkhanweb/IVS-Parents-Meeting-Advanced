@@ -11,6 +11,7 @@ export interface ParentQueueItem {
   issue?: string;
   status: QueueStatus;
   createdAt: string;
+  deskQueuedAt?: string;
   servedAt?: string;
   completedAt?: string;
   notes?: string;

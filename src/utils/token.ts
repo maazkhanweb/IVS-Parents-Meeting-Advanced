@@ -1,4 +1,5 @@
 import { DepartmentRoom, ParentQueueItem, WaitingRoom } from '../types';
+import { sortWaitingFifo } from './queue';
 
 export interface TokenMatch {
   room: WaitingRoom;
@@ -374,10 +375,8 @@ export function getQueuePosition(department: DepartmentRoom, tokenIdOrNumber: st
     };
   }
 
-  // Waiting list ordered by creation time
-  const waitingList = department.queue
-    .filter((q) => q.status === 'waiting')
-    .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+  // Waiting list ordered by exact FIFO desk order
+  const waitingList = sortWaitingFifo(department.queue);
   const index = waitingList.findIndex((q) => q.id === item.id);
   const isSomeoneServing = department.queue.some((q) => q.status === 'now_serving');
 

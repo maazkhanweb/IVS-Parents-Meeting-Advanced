@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { WaitingRoom, DepartmentRoom, ParentQueueItem, QueueStatus } from '../types';
 import { getNextTokenNumber, getQueuePosition, findActiveTokenCollision, normalizeTokenNumber, getEffectiveDepartmentPrefix } from '../utils/token';
+import { isWaitingAtDesk, isWaitingInMainRoom, sortWaitingFifo } from '../utils/queue';
 import { TokenPassModal } from './TokenPassModal';
 import { 
   Plus, 
@@ -175,9 +176,18 @@ export const WaitingRoomDetail: React.FC<WaitingRoomDetailProps> = ({
     })
   );
 
-  const waitingWithSir = allParents.filter((p) => p.status === 'waiting');
+  const waitingWithSir = allParents.filter((p) => isWaitingInMainRoom(p));
+  const waitingAtDesks = allParents.filter((p) => isWaitingAtDesk(p));
+  const allWaiting = allParents.filter((p) => p.status === 'waiting');
   const nowInMeetingDesks = allParents.filter((p) => p.status === 'now_serving');
   const completedInRoom = allParents.filter((p) => p.status === 'completed');
+
+  // Precompute FIFO desk queue positions per parent ID
+  const deskFifoPositionMap = new Map<string, number>();
+  for (const dept of waitingRoom.departments) {
+    const fifo = sortWaitingFifo(dept.queue.filter((q) => isWaitingAtDesk(q)));
+    fifo.forEach((p, idx) => deskFifoPositionMap.set(p.id, idx + 1));
+  }
 
   // Filtered queue
   const filteredParents = allParents.filter((p) => {
@@ -257,21 +267,13 @@ export const WaitingRoomDetail: React.FC<WaitingRoomDetailProps> = ({
   };
 
   // Handle Sir moving parent to a selected department desk (any room, any dept)
+  // NEVER completes the currently serving parent: if the desk is busy, queues as Waiting (FIFO)
   const handleSirMoveParent = (
     fromDeptId: string,
     parentId: string,
     toWaitingRoomId: string,
-    toDeptId: string,
-    toDeptName: string,
-    isBusy: boolean
+    toDeptId: string
   ) => {
-    if (isBusy) {
-      const confirmMove = window.confirm(
-        `${toDeptName} desk par is waqt pehle se ek parent ki meeting chal rahi hai. Kya aap phir bhi is parent ko desk par bhejna chahte hain?`
-      );
-      if (!confirmMove) return;
-    }
-
     onMoveParentGlobal(fromDeptId, parentId, toWaitingRoomId, toDeptId);
   };
 
@@ -385,21 +387,25 @@ export const WaitingRoomDetail: React.FC<WaitingRoomDetailProps> = ({
         </div>
 
         {/* Quick Room Stats Bar */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5 pt-4 border-t border-stone-100 text-xs">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mt-5 pt-4 border-t border-stone-100 text-xs">
           <div className="bg-stone-50 p-3 rounded-lg border border-stone-200">
             <span className="text-stone-500 font-medium block">Department Desks</span>
             <span className="text-xl font-bold text-stone-900">{waitingRoom.departments.length}</span>
           </div>
           <div className="bg-amber-50 p-3 rounded-lg border border-amber-200">
-            <span className="text-amber-800 font-medium block">Waiting in Waiting Room</span>
+            <span className="text-amber-800 font-medium block">Waiting in Main Room</span>
             <span className="text-xl font-bold text-amber-900">{waitingWithSir.length}</span>
           </div>
+          <div className="bg-blue-50 p-3 rounded-lg border border-blue-200">
+            <span className="text-blue-800 font-medium block">In Desk Queues (FIFO)</span>
+            <span className="text-xl font-bold text-blue-900">{waitingAtDesks.length}</span>
+          </div>
           <div className="bg-emerald-50 p-3 rounded-lg border border-emerald-200">
-            <span className="text-emerald-800 font-medium block">Now in Meeting Desks</span>
+            <span className="text-emerald-800 font-medium block">Now Serving</span>
             <span className="text-xl font-bold text-emerald-900">{nowInMeetingDesks.length}</span>
           </div>
           <div className="bg-stone-100 p-3 rounded-lg border border-stone-200">
-            <span className="text-stone-600 font-medium block">Completed Meetings</span>
+            <span className="text-stone-600 font-medium block">Completed</span>
             <span className="text-xl font-bold text-stone-700">{completedInRoom.length}</span>
           </div>
         </div>
@@ -626,7 +632,7 @@ export const WaitingRoomDetail: React.FC<WaitingRoomDetailProps> = ({
                   : 'bg-stone-100 text-stone-700 hover:bg-stone-200'
               }`}
             >
-              Waiting with Sir ({waitingWithSir.length})
+              Waiting ({allWaiting.length}: {waitingWithSir.length} room, {waitingAtDesks.length} desk)
             </button>
             <button
               onClick={() => setFilterStatus('now_serving')}
@@ -779,6 +785,18 @@ export const WaitingRoomDetail: React.FC<WaitingRoomDetailProps> = ({
                               <CheckCircle2 className="w-3.5 h-3.5 text-stone-500" />
                               Meeting Done
                             </span>
+                          ) : isWaitingAtDesk(item) ? (
+                            <div className="space-y-0.5">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold bg-blue-100 text-blue-900 border border-blue-300">
+                                <Clock className="w-3 h-3 text-blue-700" />
+                                Desk Queue #{deskFifoPositionMap.get(item.id) ?? 1} (Waiting)
+                              </span>
+                              <span className="text-[10px] text-stone-500 block">
+                                {item.isDeptBusy
+                                  ? `Behind ${item.currentlyServingParent?.tokenNumber} at ${item.departmentName}`
+                                  : `Next up at ${item.departmentName}`}
+                              </span>
+                            </div>
                           ) : item.isDeptBusy ? (
                             <div className="space-y-0.5">
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
@@ -786,7 +804,7 @@ export const WaitingRoomDetail: React.FC<WaitingRoomDetailProps> = ({
                                 Desk Busy ({item.currentlyServingParent?.tokenNumber})
                               </span>
                               <span className="text-[10px] text-stone-500 block">
-                                Waiting Room mein wait kar raha hai
+                                Waiting in Main Room
                               </span>
                             </div>
                           ) : (
@@ -847,7 +865,7 @@ export const WaitingRoomDetail: React.FC<WaitingRoomDetailProps> = ({
                                   ))}
                                 </select>
 
-                                {/* Move / Force Move button */}
+                                {/* Move (if free) or Add to Desk Queue in FIFO order (if busy — never ends active meeting!) */}
                                 {!target?.busy ? (
                                   <button
                                     onClick={() =>
@@ -855,9 +873,7 @@ export const WaitingRoomDetail: React.FC<WaitingRoomDetailProps> = ({
                                         item.departmentId,
                                         item.id,
                                         target?.roomId ?? waitingRoom.id,
-                                        target?.deptId ?? item.departmentId,
-                                        target?.deptName ?? '',
-                                        false
+                                        target?.deptId ?? item.departmentId
                                       )
                                     }
                                     className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs shadow-md transition-all active:scale-95 cursor-pointer"
@@ -867,24 +883,24 @@ export const WaitingRoomDetail: React.FC<WaitingRoomDetailProps> = ({
                                   </button>
                                 ) : (
                                   <div className="flex flex-col items-center gap-1">
-                                    <span className="text-[11px] text-amber-700 font-medium italic">
-                                      {target?.deptName} abhi busy hai
-                                    </span>
                                     <button
                                       onClick={() =>
                                         handleSirMoveParent(
                                           item.departmentId,
                                           item.id,
                                           target?.roomId ?? waitingRoom.id,
-                                          target?.deptId ?? item.departmentId,
-                                          target?.deptName ?? '',
-                                          true
+                                          target?.deptId ?? item.departmentId
                                         )
                                       }
-                                      className="px-2 py-1 rounded bg-amber-100 hover:bg-amber-200 text-amber-900 text-[10px] font-bold cursor-pointer transition-colors"
+                                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs shadow-sm transition-all active:scale-95 cursor-pointer"
+                                      title="Adds this parent to the desk's FIFO waiting queue without ending the current meeting"
                                     >
-                                      Move Anyway
+                                      <Send className="w-3.5 h-3.5" />
+                                      <span>Queue at {target?.deptName ?? 'Desk'}</span>
                                     </button>
+                                    <span className="text-[10px] text-amber-800 font-medium">
+                                      Current meeting stays active
+                                    </span>
                                   </div>
                                 )}
                               </div>
@@ -972,7 +988,8 @@ export const WaitingRoomDetail: React.FC<WaitingRoomDetailProps> = ({
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {waitingRoom.departments.map((dept) => {
             const servingItem = dept.queue.find((q) => q.status === 'now_serving');
-            const waitingCount = dept.queue.filter((q) => q.status === 'waiting').length;
+            const deskQueueList = sortWaitingFifo(dept.queue.filter((q) => isWaitingAtDesk(q)));
+            const mainRoomWaitingCount = dept.queue.filter((q) => isWaitingInMainRoom(q)).length;
             const completedCount = dept.queue.filter((q) => q.status === 'completed').length;
 
             return (
@@ -1068,11 +1085,32 @@ export const WaitingRoomDetail: React.FC<WaitingRoomDetailProps> = ({
                   </div>
                 </div>
 
-                {/* Queue Summary & Open Desk Button */}
-                <div className="pt-2 border-t border-stone-100 flex items-center justify-between gap-2">
-                  <span className="text-xs text-stone-600">
-                    <strong>{waitingCount}</strong> waiting &bull; <strong>{completedCount}</strong> done
-                  </span>
+                  {/* Desk FIFO Waiting Queue preview */}
+                  {deskQueueList.length > 0 && (
+                    <div className="mt-2 p-2 rounded-lg bg-blue-50/70 border border-blue-200 space-y-1">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-blue-800">
+                        Desk Waiting Queue (FIFO: {deskQueueList.length})
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {deskQueueList.map((qp, idx) => (
+                          <span
+                            key={qp.id}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-blue-200 text-[10px] font-bold text-blue-900"
+                            title={`${qp.parentName} (${qp.studentName})`}
+                          >
+                            <span className="text-blue-500">#{idx + 1}</span>
+                            <span>{qp.tokenNumber}</span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Queue Summary & Open Desk Button */}
+                  <div className="pt-2 border-t border-stone-100 flex items-center justify-between gap-2">
+                    <span className="text-xs text-stone-600">
+                      <strong>{deskQueueList.length}</strong> at desk &bull; <strong>{mainRoomWaitingCount}</strong> room &bull; <strong>{completedCount}</strong> done
+                    </span>
 
                   <button
                     onClick={() => onOpenDepartment(dept.id)}

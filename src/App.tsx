@@ -21,6 +21,12 @@ import {
   getUniqueDepartmentPrefix,
   normalizeTokenNumber,
 } from './utils/token';
+import {
+  completeParentAndPromoteLocal,
+  moveParentToDeskLocal,
+  revertParentToWaitingLocal,
+  setParentNowServingLocal,
+} from './utils/queue';
 import { playChime } from './utils/audio';
 import { isSupabaseConfigured } from './lib/supabase';
 import {
@@ -567,44 +573,68 @@ export default function App() {
     status: QueueStatus
   ) => {
     if (isCloudMode) {
-      await runCloudMutation(() => updateParentStatusDb(departmentId, parentId, status));
-      if (status === 'now_serving') triggerChime();
+      const res = await runCloudMutation(() => updateParentStatusDb(departmentId, parentId, status));
+      if (status === 'completed') {
+        if (res.promotedToken) {
+          showToast('success', `Meeting completed. Next waiting parent (${res.promotedToken}) is now Now Serving.`);
+          triggerChime();
+        } else {
+          showToast('success', 'Meeting completed. Desk is now free.');
+        }
+      } else if (status === 'waiting') {
+        if (res.promotedToken) {
+          showToast('success', `Parent reverted to Waiting. ${res.promotedToken} is now Now Serving.`);
+          triggerChime();
+        } else {
+          showToast('success', 'Parent reverted to Waiting.');
+        }
+      } else if (res.deskBusy) {
+        showToast(
+          'error',
+          `Desk is currently serving ${res.servingToken || 'another parent'}. Current meeting stays active; this parent remains Waiting.`
+        );
+      } else {
+        showToast('success', 'Parent is now Now Serving.');
+        triggerChime();
+      }
       return;
     }
 
-    const now = new Date().toISOString();
-    setAppData((prev) => ({
-      ...prev,
-      waitingRooms: prev.waitingRooms.map((r) =>
-        r.id === waitingRoomId
-          ? {
-              ...r,
-              departments: r.departments.map((d) => {
-                if (d.id !== departmentId) return d;
-                return {
-                  ...d,
-                  queue: d.queue.map((item) => {
-                    if (status === 'now_serving' && item.status === 'now_serving' && item.id !== parentId) {
-                      return { ...item, status: 'completed' as QueueStatus, completedAt: now };
-                    }
-                    if (item.id === parentId) {
-                      return {
-                        ...item,
-                        status,
-                        servedAt: status === 'now_serving' ? now : item.servedAt,
-                        completedAt: status === 'completed' ? now : undefined,
-                      };
-                    }
-                    return item;
-                  }),
-                };
-              }),
-            }
-          : r
-      ),
-    }));
+    if (status === 'completed') {
+      const result = completeParentAndPromoteLocal(appData.waitingRooms, waitingRoomId, departmentId, parentId);
+      setAppData((prev) => ({ ...prev, waitingRooms: result.waitingRooms }));
+      if (result.promotedItem) {
+        showToast('success', `Meeting completed. Next waiting parent (${result.promotedItem.tokenNumber}) is now Now Serving.`);
+        triggerChime();
+      } else {
+        showToast('success', 'Meeting completed. Desk is now free.');
+      }
+      return;
+    }
 
-    if (status === 'now_serving') triggerChime();
+    if (status === 'waiting') {
+      const result = revertParentToWaitingLocal(appData.waitingRooms, waitingRoomId, departmentId, parentId);
+      setAppData((prev) => ({ ...prev, waitingRooms: result.waitingRooms }));
+      if (result.promotedItem) {
+        showToast('success', `Parent reverted to Waiting. ${result.promotedItem.tokenNumber} is now Now Serving.`);
+        triggerChime();
+      } else {
+        showToast('success', 'Parent reverted to Waiting.');
+      }
+      return;
+    }
+
+    const result = setParentNowServingLocal(appData.waitingRooms, waitingRoomId, departmentId, parentId);
+    setAppData((prev) => ({ ...prev, waitingRooms: result.waitingRooms }));
+    if (result.deskBusy) {
+      showToast(
+        'error',
+        `Desk is currently serving ${result.servingToken || 'another parent'}. Current meeting stays active; this parent remains Waiting.`
+      );
+    } else {
+      showToast('success', 'Parent is now Now Serving.');
+      triggerChime();
+    }
   };
 
   const handleUpdateParentStatus = (parentId: string, status: QueueStatus) => {
@@ -689,48 +719,41 @@ export default function App() {
     toWaitingRoomId: string,
     toDeptId: string
   ) => {
+    const destRoom = appData.waitingRooms.find((r) => r.id === toWaitingRoomId);
+    const destDeptName = destRoom?.departments.find((d) => d.id === toDeptId)?.name || 'destination desk';
+
     if (isCloudMode) {
-      await runCloudMutation(
-        () => moveParentDepartmentDb(parentId, toDeptId, 'now_serving'),
-        'Parent moved to destination desk.'
-      );
-      triggerChime();
+      const moveRes = await runCloudMutation(() => moveParentDepartmentDb(parentId, toDeptId));
+      if (moveRes.wasQueued) {
+        showToast(
+          'success',
+          `${destDeptName} is busy. Parent added to desk queue as Waiting (FIFO). Current meeting continues.`
+        );
+      } else {
+        showToast('success', `Parent moved to ${destDeptName} (Now Serving).`);
+        triggerChime();
+      }
       return;
     }
 
-    const now = new Date().toISOString();
-    setAppData((prev) => {
-      const fromRoom = prev.waitingRooms.find((r) => r.id === fromWaitingRoomId);
-      const fromDept = fromRoom?.departments.find((d) => d.id === fromDeptId);
-      const parentItem = fromDept?.queue.find((q) => q.id === parentId);
-      if (!parentItem) return prev;
-
-      return {
-        ...prev,
-        waitingRooms: prev.waitingRooms.map((r) => ({
-          ...r,
-          departments: r.departments.map((d) => {
-            let nextQueue = d.queue;
-            if (r.id === fromWaitingRoomId && d.id === fromDeptId) {
-              nextQueue = nextQueue.filter((q) => q.id !== parentId);
-            }
-            if (r.id === toWaitingRoomId && d.id === toDeptId) {
-              nextQueue = nextQueue.map((q) =>
-                q.status === 'now_serving' && q.id !== parentId
-                  ? { ...q, status: 'completed' as QueueStatus, completedAt: now }
-                  : q
-              );
-              nextQueue = [
-                ...nextQueue,
-                { ...parentItem, departmentId: toDeptId, status: 'now_serving' as QueueStatus, servedAt: now },
-              ];
-            }
-            return { ...d, queue: nextQueue };
-          }),
-        })),
-      };
-    });
-    triggerChime();
+    const result = moveParentToDeskLocal(
+      appData.waitingRooms,
+      fromWaitingRoomId,
+      fromDeptId,
+      parentId,
+      toWaitingRoomId,
+      toDeptId
+    );
+    setAppData((prev) => ({ ...prev, waitingRooms: result.waitingRooms }));
+    if (result.wasQueued) {
+      showToast(
+        'success',
+        `${destDeptName} is busy. Parent added to desk queue as Waiting (FIFO). Current meeting continues.`
+      );
+    } else {
+      showToast('success', `Parent moved to ${destDeptName} (Now Serving).`);
+      triggerChime();
+    }
   };
 
   const handleMoveCrossDepartment = (

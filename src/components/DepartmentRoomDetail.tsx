@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { DepartmentRoom, ParentQueueItem, QueueStatus, WaitingRoom } from '../types';
 import { getNextTokenNumber, getQueuePosition, findActiveTokenCollision, normalizeTokenNumber, getEffectiveDepartmentPrefix } from '../utils/token';
+import { sortWaitingFifo } from '../utils/queue';
 import { TokenPassModal } from './TokenPassModal';
 import { 
   ArrowLeft, 
@@ -101,8 +102,8 @@ export const DepartmentRoomDetail: React.FC<DepartmentRoomDetailProps> = ({
 
   // Current Now Serving
   const nowServing = department.queue.find((item) => item.status === 'now_serving');
-  // Waiting queue (sorted by registration order)
-  const waitingTokens = department.queue.filter((item) => item.status === 'waiting');
+  // Waiting queue (strict FIFO order)
+  const waitingTokens = sortWaitingFifo(department.queue);
   // Completed list
   const completedTokens = department.queue.filter((item) => item.status === 'completed');
 
