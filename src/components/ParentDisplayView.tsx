@@ -1,17 +1,19 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { WaitingRoom, DepartmentRoom } from '../types';
-import { 
-  ArrowLeft, 
-  Tv, 
-  Maximize2, 
-  Minimize2, 
-  Video, 
-  ExternalLink, 
-  Users, 
-  Volume2, 
+import { fetchPublicDisplayBoard, subscribePublicSyncSignal } from '../services/database';
+import { maskDisplayName } from '../utils/token';
+import {
+  ArrowLeft,
+  Tv,
+  Maximize2,
+  Minimize2,
+  Video,
+  ExternalLink,
+  Users,
+  Volume2,
   VolumeX,
-  Layers,
-  Sparkles
+  Sparkles,
+  EyeOff,
 } from 'lucide-react';
 
 interface ParentDisplayViewProps {
@@ -22,6 +24,8 @@ interface ParentDisplayViewProps {
   soundEnabled: boolean;
   onToggleSound: () => void;
   onCallTokenChime: () => void;
+  isPublicCloudMode?: boolean;
+  hideSensitiveNames?: boolean;
 }
 
 export const ParentDisplayView: React.FC<ParentDisplayViewProps> = ({
@@ -31,11 +35,21 @@ export const ParentDisplayView: React.FC<ParentDisplayViewProps> = ({
   onExit,
   soundEnabled,
   onToggleSound,
-  onCallTokenChime,
+  isPublicCloudMode = false,
+  hideSensitiveNames = false,
 }) => {
   const [currentTime, setCurrentTime] = useState(new Date());
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [activeWrFilter, setActiveWrFilter] = useState<string>(selectedWaitingRoomId || 'all');
+  const [publicRooms, setPublicRooms] = useState<WaitingRoom[]>([]);
+  const [publicError, setPublicError] = useState<string | null>(null);
+
+  // Sync fullscreen state on Esc key
+  useEffect(() => {
+    const handleFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', handleFsChange);
+    return () => document.removeEventListener('fullscreenchange', handleFsChange);
+  }, []);
 
   // Clock ticker
   useEffect(() => {
@@ -43,13 +57,35 @@ export const ParentDisplayView: React.FC<ParentDisplayViewProps> = ({
     return () => clearInterval(timer);
   }, []);
 
+  // Public cloud read-only RPC loader (no sensitive parent data)
+  const loadPublicBoard = useCallback(async () => {
+    if (!isPublicCloudMode) return;
+    try {
+      const res = await fetchPublicDisplayBoard();
+      setPublicRooms(res.waitingRooms);
+      setPublicError(null);
+    } catch (err) {
+      setPublicError((err as Error).message || 'Unable to load display board.');
+    }
+  }, [isPublicCloudMode]);
+
+  useEffect(() => {
+    if (!isPublicCloudMode) return;
+    loadPublicBoard();
+    const unsubscribe = subscribePublicSyncSignal(() => {
+      loadPublicBoard();
+    });
+    return unsubscribe;
+  }, [isPublicCloudMode, loadPublicBoard]);
+
+  const effectiveRooms = isPublicCloudMode ? publicRooms : waitingRooms;
+  const shouldHideNames = isPublicCloudMode || hideSensitiveNames;
+
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
       document.documentElement.requestFullscreen().catch(() => {});
-      setIsFullscreen(true);
     } else {
       document.exitFullscreen().catch(() => {});
-      setIsFullscreen(false);
     }
   };
 
@@ -57,7 +93,7 @@ export const ParentDisplayView: React.FC<ParentDisplayViewProps> = ({
   let departmentsToDisplay: { roomName: string; department: DepartmentRoom }[] = [];
 
   if (selectedDepartmentId) {
-    for (const wr of waitingRooms) {
+    for (const wr of effectiveRooms) {
       const found = wr.departments.find((d) => d.id === selectedDepartmentId);
       if (found) {
         departmentsToDisplay = [{ roomName: wr.name, department: found }];
@@ -65,7 +101,7 @@ export const ParentDisplayView: React.FC<ParentDisplayViewProps> = ({
       }
     }
   } else if (activeWrFilter !== 'all') {
-    const wr = waitingRooms.find((r) => r.id === activeWrFilter);
+    const wr = effectiveRooms.find((r) => r.id === activeWrFilter);
     if (wr) {
       departmentsToDisplay = wr.departments.map((d) => ({
         roomName: wr.name,
@@ -73,8 +109,7 @@ export const ParentDisplayView: React.FC<ParentDisplayViewProps> = ({
       }));
     }
   } else {
-    // All departments across all rooms
-    waitingRooms.forEach((wr) => {
+    effectiveRooms.forEach((wr) => {
       wr.departments.forEach((dept) => {
         departmentsToDisplay.push({ roomName: wr.name, department: dept });
       });
@@ -110,20 +145,25 @@ export const ParentDisplayView: React.FC<ParentDisplayViewProps> = ({
               <span className="text-white/40">•</span>
               <span className="text-xs text-white/80">Parents Consultation Meeting</span>
             </div>
-            <h1 className="text-lg sm:text-2xl font-black text-white tracking-tight leading-tight">
-              LIVE QUEUE DISPLAY MONITOR
+            <h1 className="text-lg sm:text-2xl font-black text-white tracking-tight leading-tight flex items-center gap-2">
+              <span>LIVE QUEUE DISPLAY MONITOR</span>
+              {shouldHideNames && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-black/30 text-[#D4AF37] border border-[#D4AF37]/40">
+                  <EyeOff className="w-3 h-3" />
+                  <span>Privacy Mode</span>
+                </span>
+              )}
             </h1>
           </div>
         </div>
 
         {/* Live Clock & Controls */}
         <div className="flex items-center space-x-3">
-          {/* Waiting Room filter switch if not locked to single department */}
-          {!selectedDepartmentId && waitingRooms.length > 1 && (
+          {!selectedDepartmentId && effectiveRooms.length > 1 && (
             <div className="hidden sm:flex items-center space-x-1 bg-black/30 p-1 rounded-lg border border-white/10 text-xs">
               <button
                 onClick={() => setActiveWrFilter('all')}
-                className={`px-2.5 py-1 rounded transition-colors font-semibold ${
+                className={`px-2.5 py-1 rounded transition-colors font-semibold cursor-pointer ${
                   activeWrFilter === 'all'
                     ? 'bg-[#D4AF37] text-[#800020]'
                     : 'text-white/70 hover:text-white'
@@ -131,11 +171,11 @@ export const ParentDisplayView: React.FC<ParentDisplayViewProps> = ({
               >
                 All Rooms
               </button>
-              {waitingRooms.map((wr) => (
+              {effectiveRooms.map((wr) => (
                 <button
                   key={wr.id}
                   onClick={() => setActiveWrFilter(wr.id)}
-                  className={`px-2.5 py-1 rounded transition-colors font-semibold ${
+                  className={`px-2.5 py-1 rounded transition-colors font-semibold cursor-pointer ${
                     activeWrFilter === wr.id
                       ? 'bg-[#D4AF37] text-[#800020]'
                       : 'text-white/70 hover:text-white'
@@ -187,6 +227,12 @@ export const ParentDisplayView: React.FC<ParentDisplayViewProps> = ({
 
       {/* Main Content Area */}
       <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto w-full">
+        {publicError && (
+          <div className="mb-4 p-4 rounded-xl bg-red-950/60 border border-red-500/50 text-red-200 text-xs text-center">
+            {publicError}
+          </div>
+        )}
+
         {departmentsToDisplay.length === 0 ? (
           <div className="bg-stone-800/80 rounded-2xl border border-stone-700 p-12 text-center my-12">
             <Tv className="w-12 h-12 text-[#D4AF37] mx-auto mb-3" />
@@ -214,7 +260,9 @@ export const ParentDisplayView: React.FC<ParentDisplayViewProps> = ({
           >
             {departmentsToDisplay.map(({ roomName, department }) => {
               const nowServing = department.queue.find((item) => item.status === 'now_serving');
-              const waitingList = department.queue.filter((item) => item.status === 'waiting');
+              const waitingList = department.queue
+                .filter((item) => item.status === 'waiting')
+                .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
 
               return (
                 <div
@@ -259,15 +307,14 @@ export const ParentDisplayView: React.FC<ParentDisplayViewProps> = ({
                         <div className="text-6xl sm:text-7xl font-black text-[#D4AF37] tracking-wider drop-shadow-[0_2px_12px_rgba(212,175,55,0.4)]">
                           {nowServing.tokenNumber}
                         </div>
-                        <div className="text-xl sm:text-2xl font-bold text-white mt-1">
-                          {nowServing.parentName}
-                        </div>
-                        <div className="text-sm text-stone-300 font-medium">
-                          Student: <span className="text-white font-bold">{nowServing.studentName}</span>
-                        </div>
-                        {nowServing.issue && (
-                          <div className="inline-block bg-white/10 px-3 py-1 rounded text-xs text-stone-300 mt-2 border border-white/10 max-w-xs truncate">
-                            {nowServing.issue}
+                        {!shouldHideNames && nowServing.parentName && (
+                          <div className="text-xl sm:text-2xl font-bold text-white mt-1">
+                            {maskDisplayName(nowServing.parentName)}
+                          </div>
+                        )}
+                        {shouldHideNames && (
+                          <div className="text-sm text-stone-300 font-medium">
+                            Please proceed to <strong>{department.name}</strong> desk
                           </div>
                         )}
                       </div>
@@ -281,7 +328,7 @@ export const ParentDisplayView: React.FC<ParentDisplayViewProps> = ({
                     )}
                   </div>
 
-                  {/* WAITING TOKENS SECTION (Section 4) */}
+                  {/* WAITING TOKENS SECTION */}
                   <div className="p-5 flex-1 bg-stone-900/50 flex flex-col justify-between">
                     <div>
                       <div className="flex items-center justify-between mb-3">
@@ -314,9 +361,6 @@ export const ParentDisplayView: React.FC<ParentDisplayViewProps> = ({
                               </span>
                               <span className="font-extrabold text-sm tracking-wider text-white">
                                 {item.tokenNumber}
-                              </span>
-                              <span className="text-xs text-stone-400 max-w-[100px] truncate hidden sm:inline">
-                                {item.parentName}
                               </span>
                             </div>
                           ))}

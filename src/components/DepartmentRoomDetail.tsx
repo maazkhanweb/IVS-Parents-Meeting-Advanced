@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { DepartmentRoom, ParentQueueItem, QueueStatus } from '../types';
-import { getNextTokenNumber, getQueuePosition } from '../utils/token';
+import { DepartmentRoom, ParentQueueItem, QueueStatus, WaitingRoom } from '../types';
+import { getNextTokenNumber, getQueuePosition, findActiveTokenCollision, normalizeTokenNumber, getEffectiveDepartmentPrefix } from '../utils/token';
 import { TokenPassModal } from './TokenPassModal';
 import { 
   ArrowLeft, 
@@ -29,10 +29,11 @@ import {
 interface DepartmentRoomDetailProps {
   department: DepartmentRoom;
   waitingRoomName: string;
+  allWaitingRooms?: WaitingRoom[];
   schoolName?: string;
   onBack: () => void;
   onUpdateZoomLink: (zoomLink: string) => void;
-  onAddParent: (parent: Omit<ParentQueueItem, 'id' | 'createdAt'>) => ParentQueueItem;
+  onAddParent: (parent: Omit<ParentQueueItem, 'id' | 'createdAt'>) => Promise<ParentQueueItem> | ParentQueueItem;
   onUpdateParentStatus: (parentId: string, status: QueueStatus) => void;
   onUpdateParentDetails: (parentId: string, details: Partial<ParentQueueItem>) => void;
   onRemoveParent: (parentId: string) => void;
@@ -45,6 +46,7 @@ interface DepartmentRoomDetailProps {
 export const DepartmentRoomDetail: React.FC<DepartmentRoomDetailProps> = ({
   department,
   waitingRoomName,
+  allWaitingRooms = [],
   schoolName = 'Iqra Virtual School',
   onBack,
   onUpdateZoomLink,
@@ -57,8 +59,8 @@ export const DepartmentRoomDetail: React.FC<DepartmentRoomDetailProps> = ({
   onCallTokenChime,
   soundEnabled,
 }) => {
-  // Form states - auto-generated token by default
-  const [tokenNumber, setTokenNumber] = useState(() => getNextTokenNumber(department));
+  // Form states - auto-generated globally unique token by default
+  const [tokenNumber, setTokenNumber] = useState(() => getNextTokenNumber(department, allWaitingRooms));
   const [parentName, setParentName] = useState('');
   const [studentName, setStudentName] = useState('');
   const [issue, setIssue] = useState('');
@@ -67,12 +69,10 @@ export const DepartmentRoomDetail: React.FC<DepartmentRoomDetailProps> = ({
   const [selectedPassParent, setSelectedPassParent] = useState<ParentQueueItem | null>(null);
   const [isPassModalOpen, setIsPassModalOpen] = useState(false);
 
-  // Sync auto-generated token if empty
+  // Recalculate auto token when switching departments
   useEffect(() => {
-    if (!tokenNumber.trim()) {
-      setTokenNumber(getNextTokenNumber(department));
-    }
-  }, [department, tokenNumber]);
+    setTokenNumber(getNextTokenNumber(department, allWaitingRooms));
+  }, [department.id, department.tokenPrefix]);
 
   // Zoom link editing state
   const [isEditingZoom, setIsEditingZoom] = useState(false);
@@ -106,46 +106,55 @@ export const DepartmentRoomDetail: React.FC<DepartmentRoomDetailProps> = ({
   // Completed list
   const completedTokens = department.queue.filter((item) => item.status === 'completed');
 
-  const handleAddSubmit = (e: React.FormEvent) => {
+  const handleAddSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanToken = tokenNumber.trim().toUpperCase() || getNextTokenNumber(department);
+    const cleanToken = normalizeTokenNumber(tokenNumber) || getNextTokenNumber(department, allWaitingRooms);
     const cleanParent = parentName.trim();
     const cleanStudent = studentName.trim();
 
     if (!cleanParent || !cleanStudent) return;
 
-    // Check if token number already exists and is not completed
-    const existingActive = department.queue.find(
-      (p) => p.tokenNumber.toUpperCase() === cleanToken && p.status !== 'completed'
-    );
-    if (existingActive) {
-      const confirmAdd = window.confirm(
-        `Token "${cleanToken}" is already assigned to ${existingActive.parentName} (${existingActive.status}). Do you still want to add this token?`
+    // Strict global duplicate-token validation for active tokens
+    const roomsToCheck = allWaitingRooms.length > 0
+      ? allWaitingRooms
+      : [{ id: 'local', name: waitingRoomName, createdAt: '', departments: [department] }];
+    const collision = findActiveTokenCollision(roomsToCheck, cleanToken);
+    if (collision) {
+      alert(
+        `Duplicate Token Blocked!\n\nToken "${cleanToken}" is already active for ${collision.item.parentName} in ${collision.department.name} (${collision.room.name}, status: ${collision.item.status}).\n\nPlease assign a unique token number.`
       );
-      if (!confirmAdd) return;
+      return;
     }
 
-    const createdItem = onAddParent({
-      tokenNumber: cleanToken,
-      parentName: cleanParent,
-      studentName: cleanStudent,
-      issue: issue.trim(),
-      status: 'waiting',
-    });
+    try {
+      const createdItem = await onAddParent({
+        tokenNumber: cleanToken,
+        parentName: cleanParent,
+        studentName: cleanStudent,
+        issue: issue.trim(),
+        status: 'waiting',
+      });
 
-    // Show Token Pass Modal immediately so staff can copy WhatsApp slip or print
-    setSelectedPassParent(createdItem);
-    setIsPassModalOpen(true);
+      // Show Token Pass Modal only after confirmed save
+      setSelectedPassParent(createdItem);
+      setIsPassModalOpen(true);
 
-    // Calculate next token and clear form
-    const updatedDept = {
-      ...department,
-      queue: [...department.queue, createdItem],
-    };
-    setTokenNumber(getNextTokenNumber(updatedDept));
-    setParentName('');
-    setStudentName('');
-    setIssue('');
+      // Calculate next globally unique token and clear form
+      const updatedDept = {
+        ...department,
+        queue: [...department.queue, createdItem],
+      };
+      const updatedRooms = allWaitingRooms.map((r) => ({
+        ...r,
+        departments: r.departments.map((d) => (d.id === department.id ? updatedDept : d)),
+      }));
+      setTokenNumber(getNextTokenNumber(updatedDept, updatedRooms));
+      setParentName('');
+      setStudentName('');
+      setIssue('');
+    } catch (err) {
+      alert(`Failed to add parent: ${(err as Error).message}`);
+    }
   };
 
   const handleSaveZoom = (e: React.FormEvent) => {
@@ -159,8 +168,25 @@ export const DepartmentRoomDetail: React.FC<DepartmentRoomDetailProps> = ({
   const handleSaveParentEdit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingParent) return;
+    const cleanToken = normalizeTokenNumber(editingParent.tokenNumber);
+    if (!cleanToken) return;
+
+    // Validate duplicate active token when editing
+    if (editingParent.status !== 'completed') {
+      const roomsToCheck = allWaitingRooms.length > 0
+        ? allWaitingRooms
+        : [{ id: 'local', name: waitingRoomName, createdAt: '', departments: [department] }];
+      const collision = findActiveTokenCollision(roomsToCheck, cleanToken, editingParent.id);
+      if (collision) {
+        alert(
+          `Duplicate Token Blocked!\n\nToken "${cleanToken}" is already active for ${collision.item.parentName} in ${collision.department.name} (${collision.room.name}).`
+        );
+        return;
+      }
+    }
+
     onUpdateParentDetails(editingParent.id, {
-      tokenNumber: editingParent.tokenNumber.trim().toUpperCase(),
+      tokenNumber: cleanToken,
       parentName: editingParent.parentName.trim(),
       studentName: editingParent.studentName.trim(),
       issue: editingParent.issue?.trim(),
@@ -204,6 +230,9 @@ export const DepartmentRoomDetail: React.FC<DepartmentRoomDetailProps> = ({
               <h2 className="text-2xl sm:text-3xl font-bold text-stone-900 tracking-tight">
                 {department.name}
               </h2>
+              <span className="px-2.5 py-1 rounded-md bg-amber-100 text-[#800020] text-xs font-mono font-bold border border-amber-300">
+                Prefix: {getEffectiveDepartmentPrefix(department, allWaitingRooms)}
+              </span>
               <span className="px-2.5 py-1 rounded-md bg-stone-100 text-stone-700 text-xs font-semibold border border-stone-200">
                 Desk Room
               </span>
@@ -573,7 +602,7 @@ export const DepartmentRoomDetail: React.FC<DepartmentRoomDetailProps> = ({
                 </label>
                 <button
                   type="button"
-                  onClick={() => setTokenNumber(getNextTokenNumber(department))}
+                  onClick={() => setTokenNumber(getNextTokenNumber(department, allWaitingRooms))}
                   className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#800020] hover:underline cursor-pointer"
                   title="Reset to next sequential token"
                 >

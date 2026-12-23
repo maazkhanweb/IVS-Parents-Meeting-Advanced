@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { WaitingRoom, DepartmentRoom, ParentQueueItem, QueueStatus } from '../types';
-import { getNextTokenNumber, getQueuePosition } from '../utils/token';
+import { getNextTokenNumber, getQueuePosition, findActiveTokenCollision, normalizeTokenNumber, getEffectiveDepartmentPrefix } from '../utils/token';
 import { TokenPassModal } from './TokenPassModal';
 import { 
   Plus, 
@@ -45,7 +45,7 @@ interface WaitingRoomDetailProps {
   onAddParentToDepartment: (
     departmentId: string,
     parentData: Omit<ParentQueueItem, 'id' | 'createdAt'>
-  ) => ParentQueueItem;
+  ) => Promise<ParentQueueItem> | ParentQueueItem;
   onMoveParentToDepartment: (departmentId: string, parentId: string) => void;
   onMoveCrossDepartment: (fromDeptId: string, parentId: string, toDeptId: string) => void;
   onMoveParentGlobal: (fromDeptId: string, parentId: string, toWaitingRoomId: string, toDeptId: string) => void;
@@ -106,12 +106,24 @@ export const WaitingRoomDetail: React.FC<WaitingRoomDetailProps> = ({
   // Selected department object
   const selectedDept = waitingRoom.departments.find((d) => d.id === selectedDeptId) || waitingRoom.departments[0];
 
-  // Auto-update tokenNumber when selected department changes
+  // Keep selectedDeptId valid when departments are added/removed
+  useEffect(() => {
+    if (waitingRoom.departments.length === 0) {
+      setSelectedDeptId('');
+      return;
+    }
+    const stillExists = waitingRoom.departments.some((d) => d.id === selectedDeptId);
+    if (!stillExists) {
+      setSelectedDeptId(waitingRoom.departments[0].id);
+    }
+  }, [waitingRoom.departments, selectedDeptId]);
+
+  // Auto-update tokenNumber when selected department or queue changes
   useEffect(() => {
     if (selectedDept) {
-      setTokenNumber(getNextTokenNumber(selectedDept));
+      setTokenNumber(getNextTokenNumber(selectedDept, allWaitingRooms));
     }
-  }, [selectedDeptId]);
+  }, [selectedDeptId, selectedDept?.tokenPrefix]);
 
   // Pass Modal state
   const [passParent, setPassParent] = useState<ParentQueueItem | null>(null);
@@ -123,9 +135,8 @@ export const WaitingRoomDetail: React.FC<WaitingRoomDetailProps> = ({
   const [filterDept, setFilterDept] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Per-parent selected target department for dispatch dropdown
-  // stores { roomId, deptId } per parentId
-  const [dispatchTargetMap, setDispatchTargetMap] = useState<Record<string, { roomId: string; deptId: string }>>({});
+  // Per-parent selected target department for dispatch dropdown (compositeKey: `${roomId}||${deptId}`)
+  const [dispatchTargetMap, setDispatchTargetMap] = useState<Record<string, string>>({});
 
   // Quick issues suggestions
   const quickIssues = [
@@ -183,43 +194,66 @@ export const WaitingRoomDetail: React.FC<WaitingRoomDetailProps> = ({
   });
 
   // Handle Token Issuance by Sir
-  const handleIssueTokenSubmit = (e: React.FormEvent) => {
+  const handleIssueTokenSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedDept) {
       alert('Barahe karam pehle ek Department Desk add karein.');
       return;
     }
 
-    const cleanToken = tokenNumber.trim().toUpperCase() || getNextTokenNumber(selectedDept);
+    const cleanToken = normalizeTokenNumber(tokenNumber) || getNextTokenNumber(selectedDept, allWaitingRooms);
     const cleanParent = parentName.trim();
     const cleanStudent = studentName.trim();
 
     if (!cleanParent || !cleanStudent) return;
 
-    // Issue parent to department queue with 'waiting' status
-    const createdItem = onAddParentToDepartment(selectedDept.id, {
-      tokenNumber: cleanToken,
-      parentName: cleanParent,
-      studentName: cleanStudent,
-      issue: issue.trim(),
-      status: 'waiting',
-    });
+    // Strict global duplicate-token validation for active tokens
+    const collision = findActiveTokenCollision(allWaitingRooms, cleanToken);
+    if (collision) {
+      alert(
+        `Duplicate Token Blocked!\n\nToken "${cleanToken}" is already active for ${collision.item.parentName} in ${collision.department.name} (${collision.room.name}, status: ${collision.item.status}).\n\nPlease use a unique token number.`
+      );
+      return;
+    }
 
-    // Show Token Pass Modal
-    setPassParent(createdItem);
-    setPassDept(selectedDept);
-    setIsPassModalOpen(true);
+    try {
+      // Issue parent to department queue with 'waiting' status (await DB confirmation)
+      const createdItem = await onAddParentToDepartment(selectedDept.id, {
+        tokenNumber: cleanToken,
+        parentName: cleanParent,
+        studentName: cleanStudent,
+        issue: issue.trim(),
+        status: 'waiting',
+      });
 
-    // Clear form and advance token
-    setParentName('');
-    setStudentName('');
-    setIssue('');
+      // Show Token Pass Modal only after confirmed save
+      setPassParent(createdItem);
+      setPassDept(selectedDept);
+      setIsPassModalOpen(true);
 
-    const updatedDept = {
-      ...selectedDept,
-      queue: [...selectedDept.queue, createdItem],
-    };
-    setTokenNumber(getNextTokenNumber(updatedDept));
+      // Clear form and advance token globally
+      setParentName('');
+      setStudentName('');
+      setIssue('');
+
+      const updatedRooms = allWaitingRooms.map((r) =>
+        r.id === waitingRoom.id
+          ? {
+              ...r,
+              departments: r.departments.map((d) =>
+                d.id === selectedDept.id ? { ...d, queue: [...d.queue, createdItem] } : d
+              ),
+            }
+          : r
+      );
+      const updatedDept = {
+        ...selectedDept,
+        queue: [...selectedDept.queue, createdItem],
+      };
+      setTokenNumber(getNextTokenNumber(updatedDept, updatedRooms));
+    } catch (err) {
+      alert(`Failed to issue token: ${(err as Error).message}`);
+    }
   };
 
   // Handle Sir moving parent to a selected department desk (any room, any dept)
@@ -462,7 +496,7 @@ export const WaitingRoomDetail: React.FC<WaitingRoomDetailProps> = ({
                   {selectedDept && (
                     <button
                       type="button"
-                      onClick={() => setTokenNumber(getNextTokenNumber(selectedDept))}
+                      onClick={() => setTokenNumber(getNextTokenNumber(selectedDept, allWaitingRooms))}
                       className="text-[10px] text-[#800020] font-bold hover:underline cursor-pointer flex items-center gap-0.5"
                       title="Reset to next auto token"
                     >
@@ -953,8 +987,11 @@ export const WaitingRoomDetail: React.FC<WaitingRoomDetailProps> = ({
                         <Building2 className="w-5 h-5" />
                       </div>
                       <div>
-                        <h4 className="font-bold text-stone-900 text-sm leading-tight">
-                          {dept.name}
+                        <h4 className="font-bold text-stone-900 text-sm leading-tight flex items-center gap-1.5">
+                          <span>{dept.name}</span>
+                          <span className="px-1.5 py-0.2 rounded bg-amber-100 text-[#800020] font-mono text-[10px] font-bold border border-amber-300">
+                            {getEffectiveDepartmentPrefix(dept, allWaitingRooms)}
+                          </span>
                         </h4>
                         <span className="text-[11px] text-stone-500">Desk Console</span>
                       </div>

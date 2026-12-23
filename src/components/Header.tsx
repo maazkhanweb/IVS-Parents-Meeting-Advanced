@@ -1,5 +1,23 @@
 import React from 'react';
-import { Volume2, VolumeX, HelpCircle, Download, Upload, ShieldCheck, Home, Radio } from 'lucide-react';
+import {
+  Volume2,
+  VolumeX,
+  HelpCircle,
+  Download,
+  Upload,
+  ShieldCheck,
+  Home,
+  Radio,
+  Wifi,
+  WifiOff,
+  RefreshCw,
+  AlertTriangle,
+  LogIn,
+  LogOut,
+  Database,
+} from 'lucide-react';
+import { ConnectionStatus } from '../types';
+import { StaffProfile } from '../services/database';
 
 interface HeaderProps {
   soundEnabled: boolean;
@@ -10,6 +28,14 @@ interface HeaderProps {
   onNavigateHome: () => void;
   onOpenParentTracker: () => void;
   isHome: boolean;
+  connectionStatus?: ConnectionStatus;
+  lastSyncedAt?: string | null;
+  isCloudMode?: boolean;
+  staffProfile?: StaffProfile | null;
+  onOpenAuth?: () => void;
+  onSignOut?: () => void;
+  hasLocalMigrationData?: boolean;
+  onOpenMigration?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -21,8 +47,80 @@ export const Header: React.FC<HeaderProps> = ({
   onNavigateHome,
   onOpenParentTracker,
   isHome,
+  connectionStatus = 'local',
+  lastSyncedAt,
+  isCloudMode = false,
+  staffProfile,
+  onOpenAuth,
+  onSignOut,
+  hasLocalMigrationData = false,
+  onOpenMigration,
 }) => {
   const fileInputRef = React.useRef<HTMLInputElement>(null);
+
+  const renderConnectionBadge = () => {
+    const timeLabel = lastSyncedAt
+      ? `Last sync: ${new Date(lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+      : '';
+
+    switch (connectionStatus) {
+      case 'connected':
+        return (
+          <div
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-emerald-950/60 text-emerald-200 border border-emerald-400/40"
+            title={timeLabel || 'Connected to Supabase Realtime'}
+          >
+            <Wifi className="w-3.5 h-3.5 text-emerald-400" />
+            <span className="font-semibold">Connected</span>
+            {lastSyncedAt && (
+              <span className="hidden xl:inline text-[10px] text-emerald-300/80 font-mono">
+                {new Date(lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+              </span>
+            )}
+          </div>
+        );
+      case 'syncing':
+        return (
+          <div
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-amber-950/60 text-amber-200 border border-amber-400/40"
+            title="Synchronizing with cloud database..."
+          >
+            <RefreshCw className="w-3.5 h-3.5 text-[#D4AF37] animate-spin" />
+            <span className="font-semibold">Synchronizing</span>
+          </div>
+        );
+      case 'offline':
+        return (
+          <div
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-stone-900/70 text-stone-300 border border-stone-500/40"
+            title={timeLabel || 'Network offline'}
+          >
+            <WifiOff className="w-3.5 h-3.5 text-stone-400" />
+            <span className="font-semibold">Offline</span>
+          </div>
+        );
+      case 'error':
+        return (
+          <div
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-red-950/70 text-red-200 border border-red-400/50"
+            title="Database connection error"
+          >
+            <AlertTriangle className="w-3.5 h-3.5 text-red-400" />
+            <span className="font-semibold">Connection Error</span>
+          </div>
+        );
+      default:
+        return (
+          <div
+            className="flex items-center gap-1 px-2 py-1 rounded bg-black/20 text-stone-200 border border-white/10"
+            title="Supabase environment variables not configured — using browser localStorage"
+          >
+            <ShieldCheck className="w-3.5 h-3.5 text-amber-300" />
+            <span>Local Mode</span>
+          </div>
+        );
+    }
+  };
 
   return (
     <header className="bg-[#800020] text-white shadow-md border-b-2 border-[#D4AF37]">
@@ -76,6 +174,9 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* Quick Actions & Utility controls */}
           <div className="flex items-center flex-wrap gap-2 text-xs">
+            {/* Connection status indicator */}
+            {renderConnectionBadge()}
+
             {/* Live Parent Token Tracker Button */}
             <button
               onClick={onOpenParentTracker}
@@ -89,7 +190,7 @@ export const Header: React.FC<HeaderProps> = ({
             {!isHome && (
               <button
                 onClick={onNavigateHome}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white/10 hover:bg-white/20 text-white font-medium border border-white/20 transition-colors"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white/10 hover:bg-white/20 text-white font-medium border border-white/20 transition-colors cursor-pointer"
                 title="Go to main dashboard"
               >
                 <Home className="w-3.5 h-3.5 text-[#D4AF37]" />
@@ -97,10 +198,22 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             )}
 
+            {/* Migrate Local Data Button (only when cloud mode, admin/staff signed in, and local data exists) */}
+            {isCloudMode && staffProfile && hasLocalMigrationData && onOpenMigration && (
+              <button
+                onClick={onOpenMigration}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-semibold border border-amber-400/50 transition-colors cursor-pointer"
+                title="Migrate existing browser localStorage data to Supabase"
+              >
+                <Database className="w-3.5 h-3.5 text-[#D4AF37]" />
+                <span className="hidden sm:inline">Migrate Local Data</span>
+              </button>
+            )}
+
             {/* Sound Chime Toggle */}
             <button
               onClick={onToggleSound}
-              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border transition-colors ${
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border transition-colors cursor-pointer ${
                 soundEnabled
                   ? 'bg-emerald-950/40 border-emerald-400/40 text-emerald-200 hover:bg-emerald-900/50'
                   : 'bg-white/5 border-white/20 text-white/60 hover:bg-white/10'
@@ -110,12 +223,12 @@ export const Header: React.FC<HeaderProps> = ({
               {soundEnabled ? (
                 <>
                   <Volume2 className="w-3.5 h-3.5 text-[#D4AF37]" />
-                  <span>Chime: ON</span>
+                  <span className="hidden sm:inline">Chime: ON</span>
                 </>
               ) : (
                 <>
                   <VolumeX className="w-3.5 h-3.5" />
-                  <span>Chime: OFF</span>
+                  <span className="hidden sm:inline">Chime: OFF</span>
                 </>
               )}
             </button>
@@ -123,17 +236,17 @@ export const Header: React.FC<HeaderProps> = ({
             {/* Staff User Guide */}
             <button
               onClick={onOpenGuide}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/10 hover:bg-white/20 text-white font-medium border border-[#D4AF37]/40 transition-colors"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/10 hover:bg-white/20 text-white font-medium border border-[#D4AF37]/40 transition-colors cursor-pointer"
               title="Staff instructions for running parents meeting"
             >
               <HelpCircle className="w-3.5 h-3.5 text-[#D4AF37]" />
-              <span>Staff Guide</span>
+              <span className="hidden lg:inline">Staff Guide</span>
             </button>
 
             {/* Export Backup */}
             <button
               onClick={onExportData}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/10 hover:bg-white/20 text-white/90 transition-colors border border-white/15"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/10 hover:bg-white/20 text-white/90 transition-colors border border-white/15 cursor-pointer"
               title="Backup current meeting data to JSON"
             >
               <Download className="w-3.5 h-3.5" />
@@ -156,11 +269,28 @@ export const Header: React.FC<HeaderProps> = ({
               />
             </label>
 
-            {/* Offline/Local indicator */}
-            <div className="hidden lg:flex items-center gap-1 px-2 py-1 rounded bg-black/20 text-stone-200 border border-white/10">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-300" />
-              <span>Offline Ready</span>
-            </div>
+            {/* Staff Auth Controls (Cloud Mode) */}
+            {isCloudMode && (
+              staffProfile ? (
+                <button
+                  onClick={onSignOut}
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/10 hover:bg-white/20 text-white border border-white/20 transition-colors cursor-pointer"
+                  title={`Signed in as ${staffProfile.email} (${staffProfile.role}). Click to sign out.`}
+                >
+                  <LogOut className="w-3.5 h-3.5 text-[#D4AF37]" />
+                  <span className="hidden sm:inline">Sign Out</span>
+                </button>
+              ) : (
+                <button
+                  onClick={onOpenAuth}
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white text-[#800020] hover:bg-stone-100 font-bold transition-colors cursor-pointer"
+                  title="Sign in as authorized staff"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>Staff Login</span>
+                </button>
+              )
+            )}
           </div>
         </div>
       </div>

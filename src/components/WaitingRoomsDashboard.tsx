@@ -177,7 +177,7 @@ export const WaitingRoomsDashboard: React.FC<WaitingRoomsDashboardProps> = ({
             </div>
             <div>
               <div className="text-xl font-bold text-stone-900">{totalWaiting}</div>
-              <div className="text-xs text-stone-700 font-medium">Parents in Queue</div>
+              <div className="text-xs text-stone-700 font-medium">Parents Waiting ({totalCompleted} done)</div>
             </div>
           </div>
         </div>
