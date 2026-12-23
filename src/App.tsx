@@ -22,7 +22,7 @@ import {
   normalizeTokenNumber,
 } from './utils/token';
 import { playChime } from './utils/audio';
-import { isSupabaseConfigured, supabase } from './lib/supabase';
+import { isSupabaseConfigured } from './lib/supabase';
 import {
   addParentDb,
   createDepartmentDb,
@@ -30,14 +30,11 @@ import {
   deleteDepartmentDb,
   deleteWaitingRoomDb,
   fetchAppData,
-  fetchCurrentStaffProfile,
   importDataToSupabase,
   moveParentDepartmentDb,
   removeParentDb,
   renameWaitingRoomDb,
-  signOutStaff,
-  StaffProfile,
-  subscribeStaffRealtime,
+  subscribeRealtime,
   updateAppSettingsDb,
   updateDepartmentDb,
   updateParentDetailsDb,
@@ -51,9 +48,8 @@ import { DepartmentRoomDetail } from './components/DepartmentRoomDetail';
 import { ParentDisplayView } from './components/ParentDisplayView';
 import { ParentTrackerView } from './components/ParentTrackerView';
 import { InstructionsModal } from './components/InstructionsModal';
-import { AuthModal } from './components/AuthModal';
 import { MigrationModal } from './components/MigrationModal';
-import { AlertTriangle, ShieldCheck, LogIn, Radio, Tv, RefreshCw, X } from 'lucide-react';
+import { AlertTriangle, RefreshCw, X } from 'lucide-react';
 
 export default function App() {
   const isCloudMode = isSupabaseConfigured;
@@ -70,9 +66,7 @@ export default function App() {
   const [dbError, setDbError] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
 
-  // Auth & migration state
-  const [staffProfile, setStaffProfile] = useState<StaffProfile | null>(null);
-  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  // Local data migration modal
   const [isMigrationOpen, setIsMigrationOpen] = useState(false);
   const [localDataAvailable, setLocalDataAvailable] = useState<boolean>(() => hasLocalStorageData());
 
@@ -106,36 +100,12 @@ export default function App() {
     }
   }, [appData, isCloudMode]);
 
-  // Network online/offline listeners
-  useEffect(() => {
-    if (!isCloudMode) return;
-    const handleOnline = () => {
-      setConnectionStatus((prev) => (prev === 'offline' ? 'syncing' : prev));
-      if (staffProfile) {
-        refreshFromCloud();
-      } else {
-        setConnectionStatus('connected');
-      }
-    };
-    const handleOffline = () => {
-      setConnectionStatus('offline');
-    };
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    if (!navigator.onLine) {
-      setConnectionStatus('offline');
-    }
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
-  }, [isCloudMode, staffProfile]);
-
-  // Fetch live data from Supabase (never overwrites with empty data on failure)
+  // Fetch live data directly from Supabase (never overwrites with empty data on failure)
   const refreshFromCloud = useCallback(async () => {
     if (!isCloudMode) return;
     if (!navigator.onLine) {
       setConnectionStatus('offline');
+      setIsInitialLoading(false);
       return;
     }
     setConnectionStatus('syncing');
@@ -157,56 +127,41 @@ export default function App() {
     }
   }, [isCloudMode]);
 
-  // Initialize Supabase Auth session on mount
+  // Initial cloud hydration on mount (no login required)
   useEffect(() => {
-    if (!isCloudMode || !supabase) {
+    if (!isCloudMode) {
       setIsInitialLoading(false);
       return;
     }
+    refreshFromCloud();
+  }, [isCloudMode, refreshFromCloud]);
 
-    let cancelled = false;
-
-    const initAuth = async () => {
-      try {
-        const profile = await fetchCurrentStaffProfile();
-        if (cancelled) return;
-        setStaffProfile(profile);
-        if (profile) {
-          await refreshFromCloud();
-        } else {
-          setConnectionStatus(navigator.onLine ? 'connected' : 'offline');
-          setIsInitialLoading(false);
-        }
-      } catch (err) {
-        if (cancelled) return;
-        setDbError((err as Error).message);
-        setConnectionStatus('error');
-        setIsInitialLoading(false);
-      }
+  // Network online/offline listeners with automatic reconnection refresh
+  useEffect(() => {
+    if (!isCloudMode) return;
+    const handleOnline = () => {
+      setConnectionStatus('syncing');
+      refreshFromCloud();
     };
-
-    initAuth();
-
-    const { data: authSub } = supabase.auth.onAuthStateChange((event) => {
-      if (event === 'SIGNED_OUT') {
-        setStaffProfile(null);
-        setAppData(DEFAULT_APP_DATA);
-        setActiveWaitingRoomId(null);
-        setActiveDepartmentId(null);
-      }
-    });
-
+    const handleOffline = () => {
+      setConnectionStatus('offline');
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    if (!navigator.onLine) {
+      setConnectionStatus('offline');
+    }
     return () => {
-      cancelled = true;
-      authSub.subscription.unsubscribe();
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
     };
   }, [isCloudMode, refreshFromCloud]);
 
-  // Subscribe to Supabase Realtime when authenticated as staff
+  // Subscribe directly to Supabase Realtime (no login required)
   useEffect(() => {
-    if (!isCloudMode || !staffProfile) return;
+    if (!isCloudMode) return;
 
-    const unsubscribe = subscribeStaffRealtime(
+    const unsubscribe = subscribeRealtime(
       () => {
         refreshFromCloud();
       },
@@ -223,7 +178,7 @@ export default function App() {
     return () => {
       unsubscribe();
     };
-  }, [isCloudMode, staffProfile, refreshFromCloud]);
+  }, [isCloudMode, refreshFromCloud]);
 
   // URL Hash handling for direct links (#token=ACC-01, #track, #display)
   useEffect(() => {
@@ -352,7 +307,7 @@ export default function App() {
   // Toggle sound
   const handleToggleSound = async () => {
     const nextValue = !appData.soundEnabled;
-    if (isCloudMode && staffProfile) {
+    if (isCloudMode) {
       try {
         await runCloudMutation(() => updateAppSettingsDb({ soundEnabled: nextValue }));
       } catch {
@@ -410,7 +365,7 @@ export default function App() {
 
   // Waiting Room CRUD
   const handleCreateWaitingRoom = async (name: string) => {
-    if (isCloudMode && staffProfile) {
+    if (isCloudMode) {
       await runCloudMutation(() => createWaitingRoomDb(name), `Waiting room "${name}" created.`);
       return;
     }
@@ -427,7 +382,7 @@ export default function App() {
   };
 
   const handleRenameWaitingRoom = async (roomId: string, newName: string) => {
-    if (isCloudMode && staffProfile) {
+    if (isCloudMode) {
       await runCloudMutation(() => renameWaitingRoomDb(roomId, newName), 'Waiting room renamed.');
       return;
     }
@@ -440,7 +395,7 @@ export default function App() {
   };
 
   const handleDeleteWaitingRoom = async (roomId: string) => {
-    if (isCloudMode && staffProfile) {
+    if (isCloudMode) {
       await runCloudMutation(() => deleteWaitingRoomDb(roomId), 'Waiting room deleted.');
     } else {
       setAppData((prev) => ({
@@ -457,7 +412,7 @@ export default function App() {
   // Department CRUD (with guaranteed unique token prefix!)
   const handleCreateDepartment = async (waitingRoomId: string, name: string, zoomLink: string) => {
     const tokenPrefix = getUniqueDepartmentPrefix(name, appData.waitingRooms);
-    if (isCloudMode && staffProfile) {
+    if (isCloudMode) {
       await runCloudMutation(
         () => createDepartmentDb(waitingRoomId, name, zoomLink, tokenPrefix),
         `Department "${name}" created (Prefix: ${tokenPrefix}).`
@@ -487,7 +442,7 @@ export default function App() {
     newName: string
   ) => {
     const tokenPrefix = getUniqueDepartmentPrefix(newName, appData.waitingRooms, departmentId);
-    if (isCloudMode && staffProfile) {
+    if (isCloudMode) {
       await runCloudMutation(
         () => updateDepartmentDb(departmentId, { name: newName, tokenPrefix }),
         `Department renamed to "${newName}".`
@@ -514,7 +469,7 @@ export default function App() {
     departmentId: string,
     zoomLink: string
   ) => {
-    if (isCloudMode && staffProfile) {
+    if (isCloudMode) {
       await runCloudMutation(
         () => updateDepartmentDb(departmentId, { zoomLink }),
         'Zoom link saved to cloud.'
@@ -537,7 +492,7 @@ export default function App() {
   };
 
   const handleDeleteDepartment = async (waitingRoomId: string, departmentId: string) => {
-    if (isCloudMode && staffProfile) {
+    if (isCloudMode) {
       await runCloudMutation(() => deleteDepartmentDb(departmentId), 'Department deleted.');
     } else {
       setAppData((prev) => ({
@@ -568,7 +523,7 @@ export default function App() {
       );
     }
 
-    if (isCloudMode && staffProfile) {
+    if (isCloudMode) {
       return await runCloudMutation(
         () => addParentDb(departmentId, { ...parentData, tokenNumber: cleanToken }),
         `Token ${cleanToken} saved to cloud.`
@@ -611,7 +566,7 @@ export default function App() {
     parentId: string,
     status: QueueStatus
   ) => {
-    if (isCloudMode && staffProfile) {
+    if (isCloudMode) {
       await runCloudMutation(() => updateParentStatusDb(departmentId, parentId, status));
       if (status === 'now_serving') triggerChime();
       return;
@@ -662,7 +617,7 @@ export default function App() {
     details: Partial<ParentQueueItem>
   ) => {
     if (!activeWaitingRoomId || !activeDepartmentId) return;
-    if (isCloudMode && staffProfile) {
+    if (isCloudMode) {
       await runCloudMutation(() => updateParentDetailsDb(parentId, details), 'Parent details updated.');
       return;
     }
@@ -693,7 +648,7 @@ export default function App() {
     departmentId: string,
     parentId: string
   ) => {
-    if (isCloudMode && staffProfile) {
+    if (isCloudMode) {
       await runCloudMutation(() => removeParentDb(parentId), 'Parent removed from queue.');
       return;
     }
@@ -734,7 +689,7 @@ export default function App() {
     toWaitingRoomId: string,
     toDeptId: string
   ) => {
-    if (isCloudMode && staffProfile) {
+    if (isCloudMode) {
       await runCloudMutation(
         () => moveParentDepartmentDb(parentId, toDeptId, 'now_serving'),
         'Parent moved to destination desk.'
@@ -804,7 +759,7 @@ export default function App() {
           alert('Invalid backup file format.');
           return;
         }
-        if (isCloudMode && staffProfile) {
+        if (isCloudMode) {
           setConnectionStatus('syncing');
           const report = await importDataToSupabase(parsed);
           await refreshFromCloud();
@@ -827,7 +782,7 @@ export default function App() {
 
   const handleLoadStarterRooms = async () => {
     const starters = getStarterRooms();
-    if (isCloudMode && staffProfile) {
+    if (isCloudMode) {
       await runCloudMutation(async () => {
         for (const room of starters) {
           const createdRoom = await createWaitingRoomDb(room.name);
@@ -854,18 +809,7 @@ export default function App() {
     setIsPublicDisplay(true);
   };
 
-  const handleSignOut = async () => {
-    try {
-      await signOutStaff();
-      setStaffProfile(null);
-      setAppData(DEFAULT_APP_DATA);
-      showToast('success', 'Signed out successfully.');
-    } catch (err) {
-      showToast('error', (err as Error).message);
-    }
-  };
-
-  // Public Tracker View (always accessible)
+  // Public Parent Tracker View (uses privacy-safe RPC in cloud mode)
   if (isParentTracker) {
     return (
       <ParentTrackerView
@@ -876,12 +820,12 @@ export default function App() {
         onToggleSound={handleToggleSound}
         onCallTokenChime={triggerChime}
         initialTokenNumber={trackingToken}
-        usePublicCloudLookup={isCloudMode && !staffProfile}
+        usePublicCloudLookup={isCloudMode}
       />
     );
   }
 
-  // Public Display Board View (always accessible, privacy-safe when anonymous)
+  // Public Display Board View (uses privacy-safe RPC in cloud mode, no PII exposed)
   if (isPublicDisplay) {
     return (
       <ParentDisplayView
@@ -892,7 +836,7 @@ export default function App() {
         soundEnabled={appData.soundEnabled}
         onToggleSound={handleToggleSound}
         onCallTokenChime={triggerChime}
-        isPublicCloudMode={isCloudMode && !staffProfile}
+        isPublicCloudMode={isCloudMode}
       />
     );
   }
@@ -914,9 +858,6 @@ export default function App() {
         connectionStatus={connectionStatus}
         lastSyncedAt={lastSyncedAt}
         isCloudMode={isCloudMode}
-        staffProfile={staffProfile}
-        onOpenAuth={() => setIsAuthModalOpen(true)}
-        onSignOut={handleSignOut}
         hasLocalMigrationData={localDataAvailable}
         onOpenMigration={() => setIsMigrationOpen(true)}
       />
@@ -942,7 +883,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Subtle status banners */}
+      {/* Database Error Banner */}
       {isCloudMode && dbError && (
         <div className="bg-red-50 border-b border-red-200 px-4 py-2 text-xs text-red-900 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -961,6 +902,7 @@ export default function App() {
         </div>
       )}
 
+      {/* Duplicate Active Token Warning Banner */}
       {duplicateActiveTokens.size > 0 && (
         <div className="bg-amber-50 border-b border-amber-300 px-4 py-2 text-xs text-amber-950 flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 text-amber-700 flex-shrink-0" />
@@ -971,73 +913,22 @@ export default function App() {
         </div>
       )}
 
-      {(!isCloudMode || staffProfile) && (
-        <Breadcrumb
-          waitingRoomName={activeWaitingRoom?.name}
-          departmentName={activeDepartment?.name}
-          onGoHome={handleGoHome}
-          onGoToWaitingRoom={handleGoToWaitingRoom}
-          onBack={handleBack}
-        />
-      )}
+      <Breadcrumb
+        waitingRoomName={activeWaitingRoom?.name}
+        departmentName={activeDepartment?.name}
+        onGoHome={handleGoHome}
+        onGoToWaitingRoom={handleGoToWaitingRoom}
+        onBack={handleBack}
+      />
 
       <main className="flex-1 pb-12">
         {isInitialLoading ? (
           <div className="max-w-md mx-auto mt-20 bg-white rounded-2xl border border-stone-200 p-8 text-center shadow-sm space-y-3">
             <RefreshCw className="w-8 h-8 text-[#800020] animate-spin mx-auto" />
-            <h2 className="text-base font-bold text-stone-900">Connecting to Cloud Database...</h2>
+            <h2 className="text-base font-bold text-stone-900">Loading Cloud Database...</h2>
             <p className="text-xs text-stone-500">
-              Hydrating waiting rooms and live queues from Supabase. Existing cloud data will never be overwritten.
+              Synchronizing waiting rooms, departments, and live queues from Supabase.
             </p>
-          </div>
-        ) : isCloudMode && !staffProfile ? (
-          /* Staff Sign-In Gate (Cloud Mode) */
-          <div className="max-w-xl mx-auto px-4 mt-12">
-            <div className="bg-white rounded-2xl border-2 border-[#D4AF37] shadow-lg overflow-hidden">
-              <div className="bg-gradient-to-r from-[#800020] to-[#590016] text-white p-6 text-center border-b-2 border-[#D4AF37]">
-                <div className="w-12 h-12 rounded-xl bg-white/10 border border-[#D4AF37] flex items-center justify-center mx-auto mb-3">
-                  <ShieldCheck className="w-6 h-6 text-[#D4AF37]" />
-                </div>
-                <h2 className="text-xl font-bold">IVS Staff Control Portal</h2>
-                <p className="text-xs text-white/80 mt-1">
-                  Sign in with your authorized staff account to manage waiting rooms, desks, and parent queues in real time.
-                </p>
-              </div>
-              <div className="p-6 space-y-4 text-center">
-                <button
-                  onClick={() => setIsAuthModalOpen(true)}
-                  className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#800020] hover:bg-[#66001a] text-white font-bold text-sm shadow cursor-pointer"
-                >
-                  <LogIn className="w-4 h-4 text-[#D4AF37]" />
-                  <span>Sign In as Authorized Staff</span>
-                </button>
-
-                <div className="pt-4 border-t border-stone-200 space-y-2">
-                  <p className="text-xs text-stone-500">
-                    Parents &amp; public viewers do not need to sign in:
-                  </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <button
-                      onClick={() => {
-                        setTrackingToken('');
-                        setIsParentTracker(true);
-                      }}
-                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg border border-[#D4AF37] bg-amber-50 hover:bg-amber-100 text-[#800020] font-bold text-xs cursor-pointer"
-                    >
-                      <Radio className="w-4 h-4 text-emerald-600" />
-                      <span>Open Parent Tracker</span>
-                    </button>
-                    <button
-                      onClick={() => setIsPublicDisplay(true)}
-                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg border border-stone-300 bg-stone-50 hover:bg-stone-100 text-stone-800 font-bold text-xs cursor-pointer"
-                    >
-                      <Tv className="w-4 h-4 text-[#800020]" />
-                      <span>Open Public Display Board</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
           </div>
         ) : activeWaitingRoom && activeDepartment ? (
           <DepartmentRoomDetail
@@ -1141,16 +1032,6 @@ export default function App() {
       </footer>
 
       <InstructionsModal isOpen={isGuideOpen} onClose={() => setIsGuideOpen(false)} />
-
-      <AuthModal
-        isOpen={isAuthModalOpen}
-        onClose={() => setIsAuthModalOpen(false)}
-        onAuthenticated={async (profile) => {
-          setStaffProfile(profile);
-          setLocalDataAvailable(hasLocalStorageData());
-          await refreshFromCloud();
-        }}
-      />
 
       <MigrationModal
         isOpen={isMigrationOpen}

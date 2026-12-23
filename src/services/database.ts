@@ -10,14 +10,6 @@ import {
 } from '../types';
 import { getDepartmentPrefix, normalizeTokenNumber } from '../utils/token';
 
-export interface StaffProfile {
-  userId: string;
-  email: string;
-  fullName: string;
-  role: 'admin' | 'staff';
-  isActive: boolean;
-}
-
 export interface MigrationReport {
   roomsCreated: number;
   roomsSkipped: number;
@@ -52,56 +44,7 @@ function mapQueueRow(row: Record<string, unknown>): ParentQueueItem {
 }
 
 /**
- * Auth helpers
- */
-export async function fetchCurrentStaffProfile(): Promise<StaffProfile | null> {
-  const client = assertClient();
-  const { data: userData, error: userError } = await client.auth.getUser();
-  if (userError || !userData.user) return null;
-
-  const { data, error } = await client
-    .from('staff_profiles')
-    .select('user_id, email, full_name, role, is_active')
-    .eq('user_id', userData.user.id)
-    .maybeSingle();
-
-  if (error || !data || !data.is_active) {
-    return null;
-  }
-
-  return {
-    userId: String(data.user_id),
-    email: String(data.email || userData.user.email || ''),
-    fullName: String(data.full_name || 'Staff Member'),
-    role: data.role === 'admin' ? 'admin' : 'staff',
-    isActive: Boolean(data.is_active),
-  };
-}
-
-export async function signInStaff(email: string, password: string): Promise<StaffProfile> {
-  const client = assertClient();
-  const { error } = await client.auth.signInWithPassword({ email: email.trim(), password });
-  if (error) {
-    throw new Error(error.message || 'Sign-in failed.');
-  }
-
-  const profile = await fetchCurrentStaffProfile();
-  if (!profile) {
-    await client.auth.signOut();
-    throw new Error(
-      'Your account is not authorized as active staff. Ask an administrator to add your user to staff_profiles.'
-    );
-  }
-  return profile;
-}
-
-export async function signOutStaff(): Promise<void> {
-  const client = assertClient();
-  await client.auth.signOut();
-}
-
-/**
- * Hydrate full meeting dataset (authorized staff only via RLS).
+ * Hydrate full meeting dataset from Supabase (public operational access).
  */
 export async function fetchAppData(): Promise<AppData> {
   const client = assertClient();
@@ -454,12 +397,15 @@ export async function moveParentDepartmentDb(
   const now = new Date().toISOString();
 
   if (status === 'now_serving') {
-    await client
+    const { error: demoteErr } = await client
       .from('parent_queue_items')
       .update({ status: 'completed', completed_at: now })
       .eq('department_id', toDeptId)
       .eq('status', 'now_serving')
       .neq('id', parentId);
+    if (demoteErr) {
+      throw new Error(`Could not complete previous serving parent in destination desk: ${demoteErr.message}`);
+    }
   }
 
   const { error } = await client
@@ -498,9 +444,9 @@ export async function updateAppSettingsDb(updates: {
 }
 
 /**
- * Realtime Subscriptions (staff full sync)
+ * Realtime Subscriptions (public multi-device live sync)
  */
-export function subscribeStaffRealtime(
+export function subscribeRealtime(
   onDataChange: () => void,
   onStatusChange: (status: 'SUBSCRIBED' | 'CLOSED' | 'CHANNEL_ERROR' | 'TIMED_OUT') => void
 ): () => void {
@@ -515,7 +461,7 @@ export function subscribeStaffRealtime(
   };
 
   const channel: RealtimeChannel = client
-    .channel('ivs-staff-sync')
+    .channel('ivs-live-sync')
     .on('postgres_changes', { event: '*', schema: 'public', table: 'waiting_rooms' }, triggerDebounced)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'departments' }, triggerDebounced)
     .on('postgres_changes', { event: '*', schema: 'public', table: 'parent_queue_items' }, triggerDebounced)

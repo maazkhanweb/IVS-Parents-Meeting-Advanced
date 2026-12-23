@@ -12,12 +12,9 @@ import {
   WifiOff,
   RefreshCw,
   AlertTriangle,
-  LogIn,
-  LogOut,
   Database,
 } from 'lucide-react';
 import { ConnectionStatus } from '../types';
-import { StaffProfile } from '../services/database';
 
 interface HeaderProps {
   soundEnabled: boolean;
@@ -31,9 +28,6 @@ interface HeaderProps {
   connectionStatus?: ConnectionStatus;
   lastSyncedAt?: string | null;
   isCloudMode?: boolean;
-  staffProfile?: StaffProfile | null;
-  onOpenAuth?: () => void;
-  onSignOut?: () => void;
   hasLocalMigrationData?: boolean;
   onOpenMigration?: () => void;
 }
@@ -50,9 +44,6 @@ export const Header: React.FC<HeaderProps> = ({
   connectionStatus = 'local',
   lastSyncedAt,
   isCloudMode = false,
-  staffProfile,
-  onOpenAuth,
-  onSignOut,
   hasLocalMigrationData = false,
   onOpenMigration,
 }) => {
@@ -198,8 +189,8 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             )}
 
-            {/* Migrate Local Data Button (only when cloud mode, admin/staff signed in, and local data exists) */}
-            {isCloudMode && staffProfile && hasLocalMigrationData && onOpenMigration && (
+            {/* Migrate Local Data Button (only when cloud mode and local data exists) */}
+            {isCloudMode && hasLocalMigrationData && onOpenMigration && (
               <button
                 onClick={onOpenMigration}
                 className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-semibold border border-amber-400/50 transition-colors cursor-pointer"
@@ -268,29 +259,6 @@ export const Header: React.FC<HeaderProps> = ({
                 onChange={onImportData}
               />
             </label>
-
-            {/* Staff Auth Controls (Cloud Mode) */}
-            {isCloudMode && (
-              staffProfile ? (
-                <button
-                  onClick={onSignOut}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white/10 hover:bg-white/20 text-white border border-white/20 transition-colors cursor-pointer"
-                  title={`Signed in as ${staffProfile.email} (${staffProfile.role}). Click to sign out.`}
-                >
-                  <LogOut className="w-3.5 h-3.5 text-[#D4AF37]" />
-                  <span className="hidden sm:inline">Sign Out</span>
-                </button>
-              ) : (
-                <button
-                  onClick={onOpenAuth}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-white text-[#800020] hover:bg-stone-100 font-bold transition-colors cursor-pointer"
-                  title="Sign in as authorized staff"
-                >
-                  <LogIn className="w-3.5 h-3.5" />
-                  <span>Staff Login</span>
-                </button>
-              )
-            )}
           </div>
         </div>
       </div>

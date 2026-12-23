@@ -181,111 +181,155 @@ create policy "Admins manage staff profiles"
   using (public.is_admin())
   with check (public.is_admin());
 
--- waiting_rooms policies (ONLY authorized staff can read/write directly)
+-- ============================================================================
+-- RLS Policies — PUBLIC OPERATIONAL MODE (No Login Required)
+-- RLS remains ENABLED with input validation checks on all tables.
+-- Note: Because this app intentionally operates without user login, anyone
+-- with the public anon key can read/write these tables. Public Tracker and
+-- Display Board RPCs intentionally omit parent/student names, issues, & notes.
+-- ============================================================================
+
+-- waiting_rooms policies
 drop policy if exists "Staff select waiting_rooms" on public.waiting_rooms;
-create policy "Staff select waiting_rooms"
-  on public.waiting_rooms for select
-  to authenticated
-  using (public.is_staff());
-
 drop policy if exists "Staff insert waiting_rooms" on public.waiting_rooms;
-create policy "Staff insert waiting_rooms"
-  on public.waiting_rooms for insert
-  to authenticated
-  with check (public.is_staff());
-
 drop policy if exists "Staff update waiting_rooms" on public.waiting_rooms;
-create policy "Staff update waiting_rooms"
-  on public.waiting_rooms for update
-  to authenticated
-  using (public.is_staff())
-  with check (public.is_staff());
-
 drop policy if exists "Staff delete waiting_rooms" on public.waiting_rooms;
-create policy "Staff delete waiting_rooms"
+drop policy if exists "Public select waiting_rooms" on public.waiting_rooms;
+drop policy if exists "Public insert waiting_rooms" on public.waiting_rooms;
+drop policy if exists "Public update waiting_rooms" on public.waiting_rooms;
+drop policy if exists "Public delete waiting_rooms" on public.waiting_rooms;
+
+create policy "Public select waiting_rooms"
+  on public.waiting_rooms for select
+  to anon, authenticated
+  using (true);
+
+create policy "Public insert waiting_rooms"
+  on public.waiting_rooms for insert
+  to anon, authenticated
+  with check (char_length(trim(name)) between 1 and 120);
+
+create policy "Public update waiting_rooms"
+  on public.waiting_rooms for update
+  to anon, authenticated
+  using (true)
+  with check (char_length(trim(name)) between 1 and 120);
+
+create policy "Public delete waiting_rooms"
   on public.waiting_rooms for delete
-  to authenticated
-  using (public.is_staff());
+  to anon, authenticated
+  using (true);
 
--- departments policies (ONLY authorized staff)
+-- departments policies
 drop policy if exists "Staff select departments" on public.departments;
-create policy "Staff select departments"
-  on public.departments for select
-  to authenticated
-  using (public.is_staff());
-
 drop policy if exists "Staff insert departments" on public.departments;
-create policy "Staff insert departments"
-  on public.departments for insert
-  to authenticated
-  with check (public.is_staff());
-
 drop policy if exists "Staff update departments" on public.departments;
-create policy "Staff update departments"
-  on public.departments for update
-  to authenticated
-  using (public.is_staff())
-  with check (public.is_staff());
-
 drop policy if exists "Staff delete departments" on public.departments;
-create policy "Staff delete departments"
+drop policy if exists "Public select departments" on public.departments;
+drop policy if exists "Public insert departments" on public.departments;
+drop policy if exists "Public update departments" on public.departments;
+drop policy if exists "Public delete departments" on public.departments;
+
+create policy "Public select departments"
+  on public.departments for select
+  to anon, authenticated
+  using (true);
+
+create policy "Public insert departments"
+  on public.departments for insert
+  to anon, authenticated
+  with check (
+    char_length(trim(name)) between 1 and 120
+    and char_length(trim(token_prefix)) between 1 and 16
+    and (trim(zoom_link) = '' or trim(zoom_link) ~* '^https?://')
+  );
+
+create policy "Public update departments"
+  on public.departments for update
+  to anon, authenticated
+  using (true)
+  with check (
+    char_length(trim(name)) between 1 and 120
+    and char_length(trim(token_prefix)) between 1 and 16
+    and (trim(zoom_link) = '' or trim(zoom_link) ~* '^https?://')
+  );
+
+create policy "Public delete departments"
   on public.departments for delete
-  to authenticated
-  using (public.is_staff());
+  to anon, authenticated
+  using (true);
 
--- parent_queue_items policies (ONLY authorized staff)
+-- parent_queue_items policies
 drop policy if exists "Staff select parent_queue_items" on public.parent_queue_items;
-create policy "Staff select parent_queue_items"
-  on public.parent_queue_items for select
-  to authenticated
-  using (public.is_staff());
-
 drop policy if exists "Staff insert parent_queue_items" on public.parent_queue_items;
-create policy "Staff insert parent_queue_items"
-  on public.parent_queue_items for insert
-  to authenticated
-  with check (public.is_staff());
-
 drop policy if exists "Staff update parent_queue_items" on public.parent_queue_items;
-create policy "Staff update parent_queue_items"
-  on public.parent_queue_items for update
-  to authenticated
-  using (public.is_staff())
-  with check (public.is_staff());
-
 drop policy if exists "Staff delete parent_queue_items" on public.parent_queue_items;
-create policy "Staff delete parent_queue_items"
+drop policy if exists "Public select parent_queue_items" on public.parent_queue_items;
+drop policy if exists "Public insert parent_queue_items" on public.parent_queue_items;
+drop policy if exists "Public update parent_queue_items" on public.parent_queue_items;
+drop policy if exists "Public delete parent_queue_items" on public.parent_queue_items;
+
+create policy "Public select parent_queue_items"
+  on public.parent_queue_items for select
+  to anon, authenticated
+  using (true);
+
+create policy "Public insert parent_queue_items"
+  on public.parent_queue_items for insert
+  to anon, authenticated
+  with check (
+    char_length(trim(token_number)) between 1 and 32
+    and char_length(trim(parent_name)) between 1 and 150
+    and char_length(trim(student_name)) between 1 and 150
+    and status in ('waiting', 'now_serving', 'completed')
+  );
+
+create policy "Public update parent_queue_items"
+  on public.parent_queue_items for update
+  to anon, authenticated
+  using (true)
+  with check (
+    char_length(trim(token_number)) between 1 and 32
+    and char_length(trim(parent_name)) between 1 and 150
+    and char_length(trim(student_name)) between 1 and 150
+    and status in ('waiting', 'now_serving', 'completed')
+  );
+
+create policy "Public delete parent_queue_items"
   on public.parent_queue_items for delete
-  to authenticated
-  using (public.is_staff());
+  to anon, authenticated
+  using (true);
 
--- app_settings policies (ONLY authorized staff)
+-- app_settings policies (singleton row id = 1, no delete allowed)
 drop policy if exists "Staff select app_settings" on public.app_settings;
-create policy "Staff select app_settings"
-  on public.app_settings for select
-  to authenticated
-  using (public.is_staff());
-
 drop policy if exists "Staff update app_settings" on public.app_settings;
-create policy "Staff update app_settings"
-  on public.app_settings for update
-  to authenticated
-  using (public.is_staff())
-  with check (public.is_staff());
-
 drop policy if exists "Staff insert app_settings" on public.app_settings;
-create policy "Staff insert app_settings"
+drop policy if exists "Public select app_settings" on public.app_settings;
+drop policy if exists "Public update app_settings" on public.app_settings;
+drop policy if exists "Public insert app_settings" on public.app_settings;
+
+create policy "Public select app_settings"
+  on public.app_settings for select
+  to anon, authenticated
+  using (true);
+
+create policy "Public update app_settings"
+  on public.app_settings for update
+  to anon, authenticated
+  using (id = 1)
+  with check (id = 1 and char_length(trim(school_name)) between 1 and 150);
+
+create policy "Public insert app_settings"
   on public.app_settings for insert
-  to authenticated
-  with check (public.is_staff());
+  to anon, authenticated
+  with check (id = 1 and char_length(trim(school_name)) between 1 and 150);
 
 -- ============================================================================
 -- PUBLIC READ-ONLY RPCs (Minimum data exposure; NO full table public access)
 -- ============================================================================
 
 -- 1. Track a single token (Parent Tracker)
--- Returns only matching token(s) without exposing parent_name, student_name, issue, or notes
--- unless the caller is authenticated staff.
+-- Returns only matching token(s) without exposing parent_name, student_name, issue, or notes.
 create or replace function public.track_token(p_token text)
 returns table (
   item_id uuid,
@@ -535,12 +579,6 @@ begin
 end $$;
 
 -- ============================================================================
--- FIRST ADMIN SETUP (Run AFTER creating your user in Authentication -> Users)
--- Replace the email below with your admin email and run separately:
---
--- insert into public.staff_profiles (user_id, email, full_name, role, is_active)
--- select id, email, 'IVS Administrator', 'admin', true
--- from auth.users
--- where email = 'admin@yourschool.edu'
--- on conflict (user_id) do update set role = 'admin', is_active = true;
+-- End of Schema (Public Operational Mode - No Login Required)
+-- Keep RLS enabled and never expose the service_role key in frontend code.
 -- ============================================================================
